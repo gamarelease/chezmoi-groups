@@ -44,13 +44,16 @@ def test_passthrough(cmdline):
     '--source /tmp/x apply', '-S /tmp/x apply', '-S/tmp/x apply',
     '--source=/tmp/x apply', '-c other.toml diff', '--config=x.toml status',
     '-D /tmp/home apply', 'apply --destination /tmp/home',
+    '-w /tmp/tree apply', '--working-tree=/tmp/tree status',
 ])
 def test_unsupported_location_options(cmdline):
     assert d(cmdline) == 'unsupported'
 
 
-def test_location_option_with_passthrough_command_is_plain_passthrough():
-    assert d('--source /tmp/x cd') == 'passthrough'
+@pytest.mark.parametrize('cmdline', ['--source /tmp/x cd', '--color off cd',
+                                     '-o out.txt --mode file edit-config'])
+def test_option_values_are_not_taken_for_the_subcommand(cmdline):
+    assert d(cmdline) == 'passthrough'
 
 
 @pytest.mark.parametrize('cmdline', ['groups', 'groups -l', '-v groups --enable git',

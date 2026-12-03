@@ -24,7 +24,14 @@ PASSTHROUGH_FLAGS = {'--version', '-h', '--help'}
 # forward them to its own chezmoi calls, so it steps aside when they're used.
 LOCATION_OPTS = {
     '-S', '--source', '-D', '--destination', '-c', '--config',
-    '-W', '--working-tree', '--cache', '--persistent-state',
+    '-w', '--working-tree', '--cache', '--persistent-state',
+}
+
+# Other global options that take a separate value (see
+# https://www.chezmoi.io/reference/command-line-flags/global/). Options with
+# an optional value (-R, --use-builtin-*, ...) only take it as --opt=value.
+VALUE_OPTS = LOCATION_OPTS | {
+    '--color', '--config-format', '--mode', '-o', '--output', '--progress',
 }
 
 # Subcommands whose last argument is a target path ('chezmoi add .bashrc'
@@ -38,15 +45,14 @@ PATH_SUBCMDS = {
 def find_subcommand(argv):
     """Return (index, name) of the subcommand in argv[1:], or (None, None).
 
-    Apart from LOCATION_OPTS (whose separate value is skipped), the global
-    options are boolean, so the subcommand is the first argument that doesn't
-    start with '-'.
+    The subcommand is the first argument that doesn't start with '-' and
+    isn't the separate value of an option in VALUE_OPTS.
     """
     skip = False
     for i, arg in enumerate(argv[1:], start=1):
         if skip:
             skip = False
-        elif arg in LOCATION_OPTS:
+        elif arg in VALUE_OPTS:
             skip = True
         elif not arg.startswith('-'):
             return i, arg
