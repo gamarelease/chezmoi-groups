@@ -97,7 +97,10 @@ def main():
 
     # Run chezmoi-groups
     args, chezmoi_args = main_parser.parse_known_args()
-    args.func()
+    try:
+        args.func()
+    except (GroupsFileError, BadPatternError) as e:
+        sys.exit("chezmoi-groups: error: %s" % e)
 
     # Add home path prefix to filename
     if chezmoi_args:
@@ -159,18 +162,30 @@ def _read_groups_file(pathname):
     current_group = None
 
     with open(pathname) as file:
-        for line in file.readlines():
+        for lineno, line in enumerate(file, start=1):
             if line == '\n' or line.startswith('#'):
                 continue
             line = line.rstrip('\n')
             if match := HEADER_REGEX.fullmatch(line):
                 current_group = match.group(1)
+                if current_group in groups:
+                    raise GroupsFileError(
+                        "duplicate group header '%s'" % current_group,
+                        pathname, lineno)
                 groups[current_group] = []
             elif current_group is None:
-                raise Exception("entry before first header or bad header: \"%s\"" % line)
+                raise GroupsFileError(
+                    "entry before first header or bad header: \"%s\"" % line,
+                    pathname, lineno)
             else:
                 groups[current_group].append(line)
     return groups
+
+
+class GroupsFileError(ValueError):
+    """Syntax error in the groups file, with its location."""
+    def __init__(self, msg, pathname, lineno):
+        super().__init__("%s:%d: %s" % (pathname, lineno, msg))
 
 
 def _get_managed_files():
@@ -369,7 +384,7 @@ def expand_braces(pat):
 def _traverse_character_range(pat, n, i):
     range_start = i - 1
     maybe_empty = False
-    if i < n and pat[i] == '!' or pat[i] == '^':
+    if i < n and pat[i] in '!^':
         i += 1
     if i < n and pat[i] == ']':
         i += 1

@@ -74,8 +74,8 @@ def test_read_groups_file(tmp_path):
 
 def test_entry_before_first_header_is_an_error(tmp_path):
     f = tmp_path / '.chezmoigroups'
-    f.write_text('.profile\n}} profile {{\n')
-    with pytest.raises(Exception, match='before first header'):
+    f.write_text('# comment\n.profile\n}} profile {{\n')
+    with pytest.raises(cg.GroupsFileError, match=r':2: entry before first header'):
         cg._read_groups_file(f)
 
 
@@ -88,11 +88,11 @@ def test_whitespace_only_line_has_no_effect(tmp_path):
     assert selected(groups, all_files, dirs) == {'.config/sh/rc'}
 
 
-@pytest.mark.xfail(strict=True, reason="a repeated header silently discards earlier entries")
-def test_repeated_header_extends_group(tmp_path):
+def test_duplicate_header_is_an_error(tmp_path):
     f = tmp_path / '.chezmoigroups'
-    f.write_text('}} sh {{\na\n}} sh {{\nb\n')
-    assert cg._read_groups_file(f) == {'sh': ['a', 'b']}
+    f.write_text('}} sh {{\na\n\n}} sh {{\nb\n')
+    with pytest.raises(cg.GroupsFileError, match=r":4: duplicate group header 'sh'"):
+        cg._read_groups_file(f)
 
 
 ## Pattern translation and brace expansion ##
@@ -113,11 +113,10 @@ def test_bad_patterns(pat):
         cg._translate_from_doublestar(pat)
 
 
-@pytest.mark.xfail(strict=True, raises=IndexError,
-                   reason="operator precedence bug in _traverse_character_range")
-def test_unterminated_bracket_at_end():
-    with pytest.raises(cg.BadPatternError):
-        cg._translate_from_doublestar('foo[')
+@pytest.mark.parametrize('pat', ['foo[', 'foo[!', 'foo[^'])
+def test_unterminated_bracket_at_end(pat):
+    with pytest.raises(cg.BadPatternError, match='unpaired character range bracket'):
+        cg._translate_from_doublestar(pat)
 
 
 @pytest.mark.parametrize('pat, expected', [
