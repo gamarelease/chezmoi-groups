@@ -200,6 +200,10 @@ def _inverse_match(group_patterns, files, dirs):
     # Match against list of files.
     ignored_files = files.copy()
     for pat in expanded_patterns:
+        # A trailing '**' matches everything below, like doublestar and
+        # Bash's globstar: 'dir/**' is equivalent to 'dir/**/*'.
+        if pat == '**' or pat.endswith('/**'):
+            pat += '/*'
         if '*' not in pat and '?' not in pat and '[' not in pat:
             ignored_files.discard(PurePath(pat))
         elif '**' not in pat:
