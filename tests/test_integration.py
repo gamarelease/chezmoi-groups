@@ -119,3 +119,11 @@ def test_groups_against_real_chezmoi(env, groups, expected):
     set_groups(groups)
     cg.update_chezmoiignore()
     assert managed(chezmoi) == expected
+
+
+def test_data_exposes_config_file(env):
+    # chezmoi-groups writes the groups to this file ('chezmoi groups --enable').
+    set_groups, chezmoi = env
+    set_groups([])
+    data = json.loads(chezmoi('data --format json'))
+    assert data['chezmoi'].get('configFile', '').endswith('chezmoi.json')

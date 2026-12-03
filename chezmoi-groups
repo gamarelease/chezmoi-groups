@@ -44,7 +44,8 @@ SUBCMD_ALIAS = {
 if __name__ == '__main__':
     sys.argv[0] = 'chezmoi'
     if len(sys.argv) < 2 or (sys.argv[1] not in KNOWN_SUBCMDS and
-                             sys.argv[1] not in SUBCMD_ALIAS.values()):
+                             sys.argv[1] not in SUBCMD_ALIAS.values() and
+                             sys.argv[1] != 'groups'):
         os.execvp(CMD, sys.argv)
 
 
@@ -95,11 +96,34 @@ def main():
     # Options
     parser['add'].add_argument("-g", "--group")
 
+    # The 'groups' subcommand is handled entirely by chezmoi-groups.
+    groups_parser = subparsers.add_parser(
+        'groups',
+        description="Without options, list the enabled groups. With group "
+                    "names, list the managed files that belong to them.",
+    )
+    action = groups_parser.add_mutually_exclusive_group()
+    action.add_argument('-l', '--list', action='store_true',
+                        help="list all available groups (* marks enabled ones)")
+    action.add_argument('--enable', action='store_true',
+                        help="enable the named groups")
+    action.add_argument('--disable', action='store_true',
+                        help="disable the named groups")
+    groups_parser.add_argument('names', nargs='*', metavar='name')
+    groups_parser.set_defaults(func=None)
+
     # Run chezmoi-groups
+    if len(sys.argv) > 1 and sys.argv[1] == 'groups':
+        args = main_parser.parse_args()
+        try:
+            sys.exit(cmd_groups(args, groups_parser))
+        except ERRORS as e:
+            sys.exit("chezmoi-groups: error: %s" % e)
+
     args, chezmoi_args = main_parser.parse_known_args()
     try:
         args.func()
-    except (GroupsFileError, BadPatternError) as e:
+    except ERRORS as e:
         sys.exit("chezmoi-groups: error: %s" % e)
 
     # Add home path prefix to filename
@@ -118,6 +142,7 @@ def update_chezmoiignore():
     ignore_file = os.path.join(chezmoi['sourceDir'], GROUPS_IGNORE_FILE)
 
     groups = _read_groups_file(groups_file)
+    _check_enabled_groups(selected_groups, groups)
     managed_files, managed_dirs = _get_managed_files()
 
     # Files not pertaining to any group.
@@ -141,6 +166,155 @@ def update_chezmoiignore():
     #pprint(sorted(str(f) for f in ignored_files))
 
 
+class GroupsError(Exception):
+    """Usage error: unknown group, bad config file, etc."""
+
+
+def _check_enabled_groups(enabled, groups):
+    """Fail if the config enables groups that don't exist (e.g. typos)."""
+    unknown = [g for g in enabled if g not in groups]
+    if unknown:
+        raise GroupsError(
+            "unknown group(s) enabled in the config: %s "
+            "(remove with 'chezmoi groups --disable %s')"
+            % (', '.join(unknown), ' '.join(unknown)))
+
+
+## 'groups' subcommand ##
+
+def cmd_groups(args, parser):
+    """Run 'chezmoi groups'. Return the exit status."""
+    chezmoi, enabled = _get_chezmoi_data()
+    groups = _read_groups_file(os.path.join(chezmoi['sourceDir'], GROUPS_FILE))
+
+    if (args.enable or args.disable) and not args.names:
+        parser.error("--enable/--disable require at least one group name")
+    if args.list and args.names:
+        parser.error("--list takes no group names")
+
+    if args.list:
+        for name in groups:
+            print('*' if name in enabled else ' ', name)
+        return _warn_unknown_enabled(enabled, groups)
+
+    if args.disable:
+        return _disable_groups(_config_file(chezmoi), enabled, groups, args.names)
+
+    unknown = [n for n in args.names if n not in groups]
+    if unknown:
+        raise GroupsError("no such group(s): %s (see 'chezmoi groups --list')"
+                          % ', '.join(unknown))
+
+    if args.enable:
+        return _enable_groups(_config_file(chezmoi), enabled, args.names)
+
+    if args.names:
+        managed_files, managed_dirs = _get_managed_files()
+        selection = {n: groups[n] for n in args.names}
+        ignored = _inverse_match(selection, managed_files, managed_dirs)
+        for f in sorted(managed_files - managed_dirs - ignored):
+            print(f)
+        return 0
+
+    for name in enabled:
+        if name in groups:
+            print(name)
+    return _warn_unknown_enabled(enabled, groups)
+
+
+def _warn_unknown_enabled(enabled, groups):
+    unknown = [g for g in enabled if g not in groups]
+    for name in unknown:
+        _warn("unknown group '%s' enabled in the config "
+              "(remove with 'chezmoi groups --disable %s')" % (name, name))
+    return 1 if unknown else 0
+
+
+def _enable_groups(config_file, enabled, names):
+    new = list(enabled)
+    for name in names:
+        if name in new:
+            _warn("group '%s' is already enabled" % name)
+        else:
+            new.append(name)
+    if new != enabled:
+        _write_config_groups(config_file, new)
+        _info("run 'chezmoi diff' to review and 'chezmoi apply' to install")
+    return 0
+
+
+def _disable_groups(config_file, enabled, groups, names):
+    unknown = [n for n in names if n not in groups and n not in enabled]
+    if unknown:
+        raise GroupsError("no such group(s): %s (see 'chezmoi groups --list')"
+                          % ', '.join(unknown))
+    new = list(enabled)
+    for name in names:
+        if name not in new:
+            _warn("group '%s' is already disabled" % name)
+        else:
+            new.remove(name)
+            if name not in groups:
+                _info("removed unknown group '%s' from the config" % name)
+    if new != enabled:
+        _write_config_groups(config_file, new)
+        _info("files of disabled groups are left in place; "
+              "chezmoi no longer manages them")
+    return 0
+
+
+def _config_file(chezmoi):
+    return chezmoi.get('configFile') or os.path.join(
+        CONFIG_HOME, 'chezmoi', 'chezmoi.toml')
+
+
+def _warn(msg):
+    print("chezmoi-groups: warning: %s" % msg, file=sys.stderr)
+
+
+def _info(msg):
+    print("chezmoi-groups: %s" % msg, file=sys.stderr)
+
+
+GROUPS_LINE_REGEX = re.compile(r'^(\s*groups\s*=\s*)\[[^\]\n]*\](.*)$', re.M)
+DATA_SECTION_REGEX = re.compile(r'^\s*\[data\]\s*(#.*)?$', re.M)
+
+
+def _write_config_groups(config_file, names):
+    """Rewrite the 'groups = [...]' line of the chezmoi TOML config.
+
+    The line must be a single-line array, as generated by .chezmoi.toml.tmpl.
+    If there is none, it's added to the [data] section (created if needed).
+    """
+    if not config_file.endswith('.toml'):
+        raise GroupsError("only TOML config files are supported: %s" % config_file)
+    try:
+        with open(config_file) as file:
+            text = file.read()
+    except FileNotFoundError:
+        text = ''
+
+    value = '[%s]' % ', '.join(json.dumps(n) for n in names)
+    matches = GROUPS_LINE_REGEX.findall(text)
+    if len(matches) > 1:
+        raise GroupsError("more than one 'groups = [...]' line in %s" % config_file)
+    if matches:
+        text = GROUPS_LINE_REGEX.sub(
+            lambda m: m.group(1) + value + m.group(2), text)
+    elif re.search(r'^\s*groups\s*=', text, re.M):
+        raise GroupsError("can't parse the 'groups' setting in %s "
+                          "(it must be a single-line array)" % config_file)
+    elif match := DATA_SECTION_REGEX.search(text):
+        text = text[:match.end()] + '\ngroups = %s' % value + text[match.end():]
+    else:
+        if text and not text.endswith('\n'):
+            text += '\n'
+        text += '\n[data]\ngroups = %s\n' % value
+
+    with open(config_file, 'w') as file:
+        file.write(text)
+
+
 def _chezmoi_command(args, disable_chezmoig=False):
     """Capture the output of a chezmoi command."""
     cmd = [CMD] + args.split(' ')
@@ -152,7 +326,7 @@ def _chezmoi_command(args, disable_chezmoig=False):
 def _get_chezmoi_data():
     """Read the chezmoi computed data."""
     data = json.loads(_chezmoi_command(CMD_GET_DATA))
-    return data['chezmoi'], data['groups']
+    return data['chezmoi'], list(data.get('groups', []))
 
 
 def _read_groups_file(pathname):
@@ -445,6 +619,9 @@ def doublestar_iglob(pathnames, *, root_dir=None, dir_fd=None):
 
 def doublestar_glob(pathnames, *, root_dir=None, dir_fd=None):
     return list(doublestar_iglob(pathnames, root_dir=root_dir, dir_fd=dir_fd))
+
+
+ERRORS = (GroupsError, GroupsFileError, BadPatternError)
 
 
 if __name__ == '__main__':
